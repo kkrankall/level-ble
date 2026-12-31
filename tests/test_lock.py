@@ -76,6 +76,11 @@ async def test_unlock_then_lock(hass: HomeAssistant, entry, fake_ble) -> None:
     assert state.attributes["last_result"] == "Success"
     assert state.attributes["last_bolt_state"] == "RETRACTED"
     assert state.attributes["last_command_version"] == 88
+    # Per-operation bolt telemetry from the 27-byte reply (fake_lock values).
+    assert state.attributes["last_min_voltage"] == 5100
+    assert state.attributes["last_max_current"] == 900
+    assert state.attributes["last_average_current"] == 400
+    assert state.attributes["last_duration"] == 750
     request = lock.requests[0]
     assert (request["request_id"], request["command"], request["payload"]) == (1, 88, b"\x00\x02\x00")
 

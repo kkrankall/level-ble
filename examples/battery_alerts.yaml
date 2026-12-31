@@ -1,0 +1,89 @@
+# Level Lock Pro battery alerts — trend-based, not threshold-based
+#
+# Why: the lock only ever reports a 3-state battery band (good / low /
+# critical) in its BLE broadcast and in Matter (PowerSource: ok / warning /
+# critical — no percentage, no voltage). A single CR2 stays ~3.0-3.25 V at
+# rest almost until the knee, then collapses under motor load, so the band
+# flips minutes-to-hours before the bolt can no longer throw.
+#
+# The bolt reply (Bixby BoltControllerOperate) DOES carry numbers:
+# `last_min_voltage` — lowest voltage during the throw, plus current and
+# duration. This package watches those, recorded on the lock entity after
+# every Home Assistant lock/unlock via Level BLE.
+#
+# Setup:
+#   1. Install Level BLE, do one lock + unlock on a fresh CR2, then set
+#      input_number.level_lock_min_voltage_baseline to that
+#      `last_min_voltage` value (Developer Tools -> States -> lock entity).
+#   2. Import this file as a package / include it in configuration.yaml.
+
+input_number:
+  level_lock_min_voltage_baseline:
+    name: Level Lock min-voltage baseline (fresh battery)
+    min: 0
+    max: 100000
+    step: 1
+    initial: 0
+
+template:
+  - sensor:
+      - name: "Level Lock voltage droop"
+        # 1.0 = at baseline, < 1.0 = sagging under load
+        state: >
+          {% set v = state_attr('lock.front_door', 'last_min_voltage') %}
+          {% set base = states('input_number.level_lock_min_voltage_baseline') | float(0) %}
+          {{ (v / base) if v is number and base > 0 else 'unknown' }}
+        unit_of_measurement: ""
+        availability: "{{ states('input_number.level_lock_min_voltage_baseline') | float(0) > 0 }}"
+
+automation:
+  - id: level_lock_voltage_droop
+    alias: "Level Lock: voltage sagging under load"
+    trigger:
+      - platform: template
+        value_template: >
+          {{ state_attr('lock.front_door', 'last_min_voltage') is number
+             and states('input_number.level_lock_min_voltage_baseline') | float(0) > 0
+             and state_attr('lock.front_door', 'last_min_voltage')
+                 < 0.90 * states('input_number.level_lock_min_voltage_baseline') | float }}
+    condition:
+      - condition: state
+        entity_id: input_number.level_lock_min_voltage_baseline
+        state: "not 0"
+    action:
+      - service: persistent_notification.create
+        data:
+          title: "Level Lock battery sagging"
+          message: >
+            min_voltage {{ state_attr('lock.front_door', 'last_min_voltage') }}
+            vs fresh-battery baseline
+            {{ states('input_number.level_lock_min_voltage_baseline') }}.
+            Replace the CR2 soon — the coarse low/critical band can still lag.
+
+  - id: level_lock_battery_droop_event
+    alias: "Level Lock: bolt reported voltage droop / critically low"
+    trigger:
+      - platform: template
+        value_template: >
+          {{ state_attr('lock.front_door', 'last_operation_result') in
+             ['BATTERY_VOLTAGE_DROOPED', 'BATTERY_CRITICALLY_LOW'] }}
+    action:
+      - service: persistent_notification.create
+        data:
+          title: "Level Lock: {{ state_attr('lock.front_door', 'last_operation_result') }}"
+          message: >
+            Operation result {{ state_attr('lock.front_door', 'last_operation_result') }}
+            (min_voltage {{ state_attr('lock.front_door', 'last_min_voltage') }}).
+            Replace the CR2 now — the bolt is already struggling.
+
+  - id: level_lock_band_low
+    alias: "Level Lock: coarse band went low"
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.front_door_battery_low
+        to: "on"
+    action:
+      - service: persistent_notification.create
+        data:
+          title: "Level Lock battery low"
+          message: "The 3-state band flipped to low/critical. Replace the CR2."

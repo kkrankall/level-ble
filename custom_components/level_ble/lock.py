@@ -139,12 +139,31 @@ class LevelBleLock(LevelEntity, LockEntity):
                 self.async_write_ha_state()
 
             _LOGGER.debug("%s %s: %s", name, action, report)
+            # The bolt reply carries per-operation telemetry the broadcast
+            # never does: the lowest voltage seen while the motor threw the
+            # bolt, plus current draw and duration. This is the only numeric
+            # battery signal a Level lock reports, and it is only available
+            # after an operation, so keep it on the lock entity (HA recorder
+            # keeps its history) for trend/alert automations.
             self._last_operation = {
                 "operation": action,
                 "result": report.get("result"),
                 "operation_result": report.get("operation_result"),
                 "bolt_state": report.get("bolt_state"),
                 "command_version": report.get("command"),
+                **{
+                    key: report[key]
+                    for key in (
+                        "min_voltage",
+                        "max_current",
+                        "average_current",
+                        "current_variance",
+                        "duration",
+                        "operation_sequence_id",
+                        "operation_timestamp",
+                    )
+                    if key in report
+                },
             }
             if report.get("result") != "Success":
                 self.async_write_ha_state()
