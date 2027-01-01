@@ -24,8 +24,10 @@ exactly like the Level app does.
 - **Battery** (good / low / critical), **firmware version**, **signal
   strength**, and a **door** sensor on locks with door sense
 - **Goes unavailable** when the lock stops advertising
-- Signs in once during setup. The password is never stored, and after setup
-  everything runs locally.
+- Signs in once during setup, **two-factor accounts included**. The password is
+  never stored, and after setup everything runs locally.
+- **The account key is stored encrypted**, with its encryption key in a separate
+  file that Home Assistant's own backups leave out
 - **Diagnostics** download with secrets redacted
 
 Verified on a real lock (Level product "Apollo", firmware 2.30).
@@ -43,10 +45,33 @@ Verified on a real lock (Level product "Apollo", firmware 2.30).
 You need Home Assistant 2026.10 or later, and its Bluetooth integration with an
 adapter or an ESPHome Bluetooth proxy in range of the lock.
 
-The password is used once to unlock your Level keychain and is not stored. The
-account key, account UUID and token are kept in the config entry, so **treat
-your Home Assistant backups as sensitive**. Accounts with two-factor sign-in
-aren't supported yet.
+If your account uses two-factor sign-in, choose email or text message and enter
+the code Level sends. This follows what the Level app does, but hasn't been
+confirmed on a real two-factor account yet: please open an issue either way.
+
+### Where your key is kept
+
+The password is used once to unlock your Level keychain and is not stored, and
+neither is Level's session token. The account key, which can open the door, is
+stored in the config entry encrypted with AES-256-GCM. The encryption key is a
+separate file that only Home Assistant's user can read:
+
+- by default `<config>/.cache/level_ble.key`. Home Assistant's own backups leave
+  `.cache` out, so a backup alone can't open your door. Supervisor backups (Home
+  Assistant OS) and tools that copy the whole config folder choose their own
+  files, so check those yourself.
+- or the path in the `LEVEL_BLE_KEY_FILE` environment variable, for example a
+  file outside the config folder in a container setup.
+
+If that file is lost, for example after restoring a backup on a new machine, the
+lock's state still works and Home Assistant asks you to sign in to Level again.
+
+This doesn't protect the key from someone who can read both files or control your
+Home Assistant: it has to be able to unlock the door without asking you.
+
+**Upgrading from 0.1.0** encrypts the stored key and removes the token. Backups
+made before that still hold the key as readable text, so delete them or keep them
+safe. Going back to 0.1.0 means adding the lock again.
 
 ## Entities
 
@@ -120,7 +145,7 @@ diagnostics** includes the advertisement Home Assistant currently sees for the
 lock. The token, private key, email, account and lock UUIDs, serial and public
 key are redacted.
 
-Two developer actions help when a lock misbehaves. Run them from **Developer
+Two developer actions, for administrators only, help when a lock misbehaves. Run them from **Developer
 tools** → **Actions** with **Return response** on, after touching the lock so
 it's awake:
 
@@ -177,6 +202,12 @@ blob key ──ChaCha20(account blob)──▶ BSON { privateKey: [32 bytes] }
   the salt `CFF33588-…` (the password itself is never sent). The session token
   comes back in the `AccessToken` response header; a rejected login returns
   `{"status": ["loginFailed"]}`.
+- Two-factor: login sends `X-Allow-TFA: 1`. HTTP 202 (or `tfaEnabled` in
+  `status`) means a code is needed, and its `AccessToken` only works for
+  `POST /v1/2fa/contacts`, `/v1/2fa/otp/send` (`{"method": "email" | "phone"}`)
+  and `/v1/2fa/confirm` (`{"hash": first 12 hex digits of SHA-256(code)}`), which
+  returns the session token. Traced from the app by
+  [ha-level-lock-cloud](https://github.com/dustyman145/ha-level-lock-cloud) (MIT).
 - Account: `GET /v2/account/get`, authenticated with `AccessToken`.
   Locks are under `Location[].devices[]` (`DeviceUUID`, `name`, `DeviceName`,
   `SerialNumber`, `Product`, `device_publicKey`); keys are case-sensitive.
@@ -277,6 +308,7 @@ ruff check . && ruff format --check .
 
 The tests cover the keychain (ChaCha20 checked against `cryptography`, BSON,
 end-to-end unlock of a synthetic account), the cloud client, the config flow,
+whole two-factor sign-ins against a pretend server, the encrypted key storage,
 the Bixby key exchange and wire format against a simulated lock, lock and
 unlock, the state broadcast and live entities, both developer actions,
 diagnostics and the brand icon. CI also runs `hassfest`, the HACS validator and
@@ -284,7 +316,6 @@ Ruff.
 
 ## Not supported yet
 
-- Level accounts with two-factor sign-in
 - Keypad codes, auto-lock and other lock settings
 - Locks that use the app's Skyline protocol instead of Bixby (only its key
   exchange M1 is implemented, for diagnosis)

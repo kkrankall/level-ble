@@ -20,13 +20,14 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 
-from .api import LevelError
 from .bixby import KeyExchangeError, UserKeyExchange
 from .ble import PROTOCOL_BIXBY, PROTOCOLS, LevelBleClient, LevelBleError
 from .const import CONF_DEVICE, DOMAIN
 from .credentials import Credentials, async_credentials
 from .discovery import async_capture_targets, async_find_lock
+from .keystore import KeyStoreError
 from .wire import decode_bixby, decode_message
 
 _LOGGER = logging.getLogger(__name__)
@@ -152,7 +153,6 @@ async def _handshake(
         await client.async_disconnect()
     if exchange is not None:
         result["key_exchange"] = {
-            "lock_uuid": str(exchange.lock_uuid) if exchange.lock_uuid else None,
             "lock_uuid_matches": exchange.lock_uuid == lock_uuid if exchange.lock_uuid else None,
             "lock_signature_valid": exchange.lock_signature_valid,
             "m3_hex": client.last_m3.hex() if client.last_m3 else None,
@@ -201,21 +201,23 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if entry is not None:
             try:
                 credentials = await async_credentials(hass, entry)
-            except (LevelError, ValueError, KeyError) as exc:
+            except (KeyStoreError, ValueError, KeyError) as exc:
                 credentials_error = repr(exc)
         result = await _handshake(info, call.data[ATTR_DURATION], protocol, credentials)
         if credentials_error:
             result["credentials_error"] = credentials_error
         return result
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_DUMP_GATT,
         dump_gatt,
         schema=DUMP_GATT_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_HANDSHAKE,
         handshake,

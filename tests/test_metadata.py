@@ -12,8 +12,16 @@ from custom_components.level_ble.const import DOMAIN
 
 pytestmark = pytest.mark.usefixtures("enable_bluetooth")
 
-ERRORS = {"invalid_auth", "cannot_connect", "tfa", "keychain_failed", "unknown"}
-ABORTS = {"already_configured", "no_devices", "unknown_device"}
+ERRORS = {"invalid_auth", "cannot_connect", "rate_limited", "invalid_code", "keychain_failed", "unknown"}
+ABORTS = {
+    "already_configured",
+    "no_devices",
+    "unknown_device",
+    "wrong_account",
+    "key_store_failed",
+    "reauth_successful",
+    "reconfigure_successful",
+}
 
 
 async def test_config_flow_strings(hass: HomeAssistant) -> None:

@@ -218,6 +218,11 @@ def login_password(password: str) -> str:
     return base64.b64encode(_iterated_sha256(password, LOGIN_SALT)).decode()
 
 
+def otp_hash(code: str) -> str:
+    """The `hash` field for POST /v1/2fa/confirm: the code itself is never sent."""
+    return hashlib.sha256(code.strip().encode()).hexdigest()[:12]
+
+
 def decode_flexible(value: str) -> bytes:
     """The app hex-decodes exact-length strings and base64-decodes anything else."""
     if len(value) in (24, 64) and all(c in "0123456789abcdefABCDEF" for c in value):

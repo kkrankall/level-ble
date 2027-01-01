@@ -205,9 +205,7 @@ class UserKeyExchange:
 
         long_term = self._lock_public_key(self.lock_uuid)
         if long_term is None:
-            raise KeyExchangeError(
-                f"M2 names lock {self.lock_uuid}, which is not this lock (or the session key is wrong)"
-            )
+            raise KeyExchangeError("M2 names another lock, not this lock (or the session key is wrong)")
         transcript = self.our_ephemeral + lock_ephemeral + lock_uuid_bytes
         self.lock_signature_valid = verify_plain(long_term, transcript, signature)
         if not self.lock_signature_valid:

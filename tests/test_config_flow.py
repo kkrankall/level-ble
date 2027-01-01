@@ -10,9 +10,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.level_ble.api import LevelAuthError, LevelError, LevelTfaRequired
+from custom_components.level_ble.api import LevelAuthError, LevelError
 from custom_components.level_ble.const import DOMAIN
 from custom_components.level_ble.keychain import KeychainError
+from custom_components.level_ble.keystore import async_decrypt
 
 pytestmark = pytest.mark.usefixtures("enable_bluetooth")
 
@@ -76,8 +77,9 @@ async def test_single_lock_creates_entry(hass: HomeAssistant) -> None:
     assert result["result"].unique_id == "uuid-a"
     data = result["data"]
     assert data["email"] == "user@example.com"
-    assert data["token"] == "tok"
-    assert data["private_key"] == PRIVATE_KEY.hex()
+    assert "token" not in data
+    assert PRIVATE_KEY.hex() not in str(data)
+    assert await async_decrypt(hass, data["private_key"], "uuid-a") == PRIVATE_KEY
     assert "password" not in data
     assert data["device"]["public_key"] == "AgM="
     assert data["device"]["name"] == "Front"
@@ -117,7 +119,7 @@ async def test_devices_from_keychain_when_rest_has_none(hass: HomeAssistant) -> 
     ("login_error", "unlock_error", "error"),
     [
         (LevelAuthError("nope"), None, "invalid_auth"),
-        (LevelTfaRequired("otp"), None, "tfa"),
+        (LevelError("slow down", 429), None, "rate_limited"),
         (LevelError("down"), None, "cannot_connect"),
         (None, KeychainError("bad blob"), "keychain_failed"),
         (RuntimeError("surprise"), None, "unknown"),

@@ -16,12 +16,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import LevelError
 from .bixby import KeyExchangeError, UserKeyExchange
 from .ble import LevelBleClient, LevelBleError
 from .credentials import async_credentials
 from .discovery import async_find_lock
 from .entity import LevelConfigEntry, LevelEntity
+from .keystore import KeyStoreError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,7 +116,8 @@ class LevelBleLock(LevelEntity, LockEntity):
                 )
             try:
                 user_uuid, user_key, lock_uuid, lock_key = await async_credentials(self.hass, self._entry)
-            except (LevelError, ValueError, KeyError) as exc:
+            except (KeyStoreError, ValueError, KeyError) as exc:
+                self._entry.async_start_reauth(self.hass)
                 raise HomeAssistantError(f"Missing Level credentials for {name}: {exc}") from exc
 
             exchange = UserKeyExchange(

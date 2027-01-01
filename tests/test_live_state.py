@@ -54,7 +54,9 @@ def radio():
 
 @pytest.fixture
 async def entry(hass: HomeAssistant, radio) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door")
+    entry = MockConfigEntry(
+        version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door"
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -203,7 +205,9 @@ async def test_known_lock_at_startup(hass: HomeAssistant, radio) -> None:
     """A lock Home Assistant already heard is shown as soon as the entry loads."""
     data = state_broadcast(UUID(LOCK_UUID), bolt=0)
     seen = service_info(service_data={UUID_LEVEL_ADVERTISEMENT: data})
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door")
+    entry = MockConfigEntry(
+        version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door"
+    )
     entry.add_to_hass(hass)
     with patch(
         "custom_components.level_ble.discovery.bluetooth.async_discovered_service_info", return_value=[seen]

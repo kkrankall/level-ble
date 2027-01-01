@@ -38,7 +38,9 @@ DISCOVERY = "custom_components.level_ble.discovery.bluetooth.async_discovered_se
 
 @pytest.fixture
 async def entry(hass: HomeAssistant) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door")
+    entry = MockConfigEntry(
+        version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door"
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -155,3 +157,18 @@ async def test_diagnostics_redacts_secrets(hass: HomeAssistant, entry, hass_clie
     assert diag["entry"]["device"]["name"] == "Front Door"
     assert diag["matched_advertisement"]["address"] == "AA:BB:CC:DD:EE:01"
     assert diag["matched_advertisement"]["manufacturer_data"] == {"4660": "0102"}
+
+
+async def test_unusable_key_asks_to_sign_in_again_and_sends_nothing(
+    hass: HomeAssistant, fake_ble, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = {**ENTRY_DATA, "private_key": "aesgcm1:broken"}
+    entry = MockConfigEntry(version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=data, title="Front Door")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert [flow["context"]["source"] for flow in hass.config_entries.flow.async_progress()] == ["reauth"]
+    assert hass.states.get(_entity_id(hass))  # the lock's state is still followed
+    with pytest.raises(HomeAssistantError, match="Missing Level credentials"):
+        await _press(hass, "unlock")
+    fake_ble.connect.assert_not_called()
