@@ -6,10 +6,10 @@ from unittest.mock import patch
 from uuid import UUID
 
 import pytest
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
 from custom_components.level_ble.bixby import load_private_key
 from custom_components.level_ble.ble import (
@@ -208,7 +208,7 @@ async def test_capture_finds_lock_by_fdbf(hass: HomeAssistant, fake_ble, uuids: 
 @pytest.mark.usefixtures("setup")
 async def test_capture_includes_configured_lock_by_name(hass: HomeAssistant, fake_ble) -> None:
     data = {**ENTRY_DATA, "device": {**ENTRY_DATA["device"], "ble_name": REAL_NAME}}
-    MockConfigEntry(domain=DOMAIN, unique_id="lock-uuid", data=data).add_to_hass(hass)
+    MockConfigEntry(version=2, domain=DOMAIN, unique_id="lock-uuid", data=data).add_to_hass(hass)
     a, b = _visible(_real_lock(uuids=False, data=False))  # nothing Level-looking but the name
     with a, b:
         response = await _call(hass, "handshake", {"duration": 1, "protocol": "skyline"})
@@ -220,7 +220,7 @@ async def test_capture_includes_configured_lock_by_name(hass: HomeAssistant, fak
 @pytest.mark.usefixtures("setup")
 async def test_configured_lock_listed_once(hass: HomeAssistant, fake_ble) -> None:
     data = {**ENTRY_DATA, "device": {**ENTRY_DATA["device"], "ble_name": REAL_NAME}}
-    MockConfigEntry(domain=DOMAIN, unique_id="lock-uuid", data=data).add_to_hass(hass)
+    MockConfigEntry(version=2, domain=DOMAIN, unique_id="lock-uuid", data=data).add_to_hass(hass)
     a, b = _visible(_real_lock())  # matches by name and by FDBF
     with a, b:
         response = await _call(hass, "dump_gatt")
@@ -342,7 +342,7 @@ async def test_handshake_rejects_unknown_protocol(hass: HomeAssistant) -> None:
 
 def _front_door_entry(hass: HomeAssistant, **device_overrides) -> MockConfigEntry:
     data = {**ENTRY_DATA, "device": {**ENTRY_DATA["device"], "ble_name": REAL_NAME, **device_overrides}}
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=ENTRY_DATA["device"]["uuid"], data=data)
+    entry = MockConfigEntry(version=2, domain=DOMAIN, unique_id=ENTRY_DATA["device"]["uuid"], data=data)
     entry.add_to_hass(hass)
     return entry
 
@@ -364,7 +364,6 @@ async def test_handshake_runs_full_key_exchange(hass: HomeAssistant, fake_ble) -
     assert "error" not in response, response.get("error")
     assert response["mode"] == "key_exchange"
     assert response["key_exchange"] == {
-        "lock_uuid": LOCK_UUID,
         "lock_uuid_matches": True,
         "lock_signature_valid": True,
         "m3_hex": response["key_exchange"]["m3_hex"],
@@ -404,26 +403,17 @@ async def test_handshake_times_out_without_m2(hass: HomeAssistant, fake_ble) -> 
 
 
 @pytest.mark.usefixtures("setup")
-async def test_older_entry_fetches_account_uuid_once(hass: HomeAssistant, fake_ble) -> None:
-    entry = _front_door_entry(hass)
-    data = dict(entry.data)
-    del data["account_uuid"]
-    hass.config_entries.async_update_entry(entry, data=data)
-    lock = _simulated_lock()
-    fake_ble.state["client"] = FakeBleakClient(FDBF_GATT, responder=lock.on_write)
-    account = {"uuid": ACCOUNT_UUID, "Location": []}
-    a, b = _visible(_real_lock())
-    with (
-        a,
-        b,
-        patch(
-            "custom_components.level_ble.credentials.LevelCloud.async_account", return_value=account
-        ) as fetch,
-    ):
-        response = await _call(hass, "handshake", {"duration": 2})
-    assert response["key_exchange"]["session_established"] is True
-    assert entry.data["account_uuid"] == ACCOUNT_UUID
-    fetch.assert_awaited_once()
+async def test_actions_need_an_admin(hass: HomeAssistant, hass_read_only_user: MockUser) -> None:
+    for action in ("dump_gatt", "handshake"):
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                DOMAIN,
+                action,
+                {},
+                blocking=True,
+                return_response=True,
+                context=Context(user_id=hass_read_only_user.id),
+            )
 
 
 @pytest.mark.usefixtures("setup")

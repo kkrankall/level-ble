@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -15,11 +17,11 @@ from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from custom_components.level_ble.const import (
     CONF_DEVICE,
     CONF_PRIVATE_KEY,
-    CONF_TOKEN,
     DOMAIN,
     UUID_SERVICE_MAIN,
     UUID_SERVICE_NOTIFY,
 )
+from custom_components.level_ble.keystore import ENV_KEY_FILE, _encrypt
 
 LOCK_UUID = "6b1e0b9a-0000-4000-8000-000000000001"
 LOCK_ADDRESS = "AA:BB:CC:DD:EE:01"
@@ -35,10 +37,12 @@ LOCK_PUBLIC_HEX = (
     .hex()
 )
 
+# A throwaway encryption key file for the whole test run.
+KEY_FILE = Path(tempfile.mkdtemp()) / "level_ble.key"
+
 ENTRY_DATA = {
     "email": "user@example.com",
-    CONF_TOKEN: "token-abc",
-    CONF_PRIVATE_KEY: USER_PRIVATE_HEX,
+    CONF_PRIVATE_KEY: _encrypt(KEY_FILE, bytes.fromhex(USER_PRIVATE_HEX), LOCK_UUID),
     "account_uuid": ACCOUNT_UUID,
     CONF_DEVICE: {
         "uuid": LOCK_UUID,
@@ -56,6 +60,12 @@ ENTRY_DATA = {
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Let Home Assistant load custom_components/level_ble."""
+
+
+@pytest.fixture(autouse=True)
+def key_file(monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv(ENV_KEY_FILE, str(KEY_FILE))
+    return KEY_FILE
 
 
 def service_info(

@@ -3,10 +3,25 @@
     "step": {
       "user": {
         "title": "Level account",
-        "description": "Sign in with the same account you use in the Level app. The password is only used to unlock your keychain and is not stored.",
+        "description": "Sign in with the same account you use in the Level app. The password goes only to Level, scrambled the way the app does it, and is not stored. The key it unlocks is stored encrypted.",
         "data": {
           "email": "Email",
           "password": "Password"
+        }
+      },
+      "tfa_method": {
+        "title": "Two-factor sign-in",
+        "description": "Choose where Level should send your code. Contacts on the account: {contacts}",
+        "data": {
+          "method": "Send the code by"
+        }
+      },
+      "tfa_code": {
+        "title": "Two-factor sign-in",
+        "description": "Enter the code Level sent you.",
+        "data": {
+          "code": "Code",
+          "resend": "Send me a new code instead"
         }
       },
       "device": {
@@ -19,14 +34,27 @@
     "error": {
       "invalid_auth": "Level rejected those credentials.",
       "cannot_connect": "Could not reach Level's servers.",
-      "tfa": "This account has 2FA enabled; OTP login is not supported yet.",
       "keychain_failed": "Signed in, but could not unlock the Level keychain. Please open an issue and attach the Home Assistant log.",
+      "rate_limited": "Level says there were too many attempts. Wait a while, then try again.",
+      "invalid_code": "Level did not accept that code.",
       "unknown": "Unexpected error. Check the Home Assistant log."
     },
     "abort": {
       "already_configured": "This lock is already configured.",
       "no_devices": "No locks were found on this Level account.",
-      "unknown_device": "Unknown lock."
+      "unknown_device": "Unknown lock.",
+      "wrong_account": "That Level account doesn't have this lock.",
+      "key_store_failed": "Could not store the account key safely. Check the Home Assistant log.",
+      "reauth_successful": "Signed in again.",
+      "reconfigure_successful": "Signed in again."
+    }
+  },
+  "selector": {
+    "tfa_method": {
+      "options": {
+        "email": "Email",
+        "phone": "Text message"
+      }
     }
   },
   "services": {

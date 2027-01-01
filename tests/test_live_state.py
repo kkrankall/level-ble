@@ -8,11 +8,13 @@ from unittest.mock import patch
 from uuid import UUID
 
 import pytest
-from homeassistant.components.bluetooth import BluetoothChange
+from homeassistant.components.bluetooth import BluetoothChange, BluetoothScanningMode
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant_custom_component.components.diagnostics import (
@@ -20,6 +22,7 @@ from pytest_homeassistant_custom_component.components.diagnostics import (
 )
 
 from custom_components.level_ble.const import DOMAIN, UUID_LEVEL_ADVERTISEMENT
+from custom_components.level_ble.monitor import LevelLockMonitor
 
 from .conftest import ENTRY_DATA, FDBF_GATT, LOCK_ADDRESS, LOCK_UUID, FakeBleakClient, service_info
 from .fake_lock import state_broadcast
@@ -34,9 +37,14 @@ DISCOVERY = "custom_components.level_ble.discovery.bluetooth.async_discovered_se
 @pytest.fixture
 def radio():
     """Capture the callbacks the monitor registers with Home Assistant's Bluetooth."""
-    radio = SimpleNamespace(advertisement=None, matcher=None, unavailable=None, tracked=None, last=None)
+    radio = SimpleNamespace(
+        advertisement=None, matcher=None, unavailable=None, tracked=None, last=None, scans=0, active=None
+    )
 
-    def register(hass, callback, matcher, mode):
+    def register(hass, callback, matcher, mode, **kwargs):
+        if "address" in matcher:
+            radio.active = (matcher["address"], mode, kwargs)
+            return lambda: setattr(radio, "active", None)
         radio.advertisement, radio.matcher = callback, matcher
         return lambda: None
 
@@ -44,7 +52,11 @@ def radio():
         radio.unavailable, radio.tracked = callback, (address, connectable)
         return lambda: None
 
+    async def scan(hass, duration):
+        radio.scans += 1
+
     with (
+        patch(f"{MONITOR}.async_request_active_scan", side_effect=scan),
         patch(f"{MONITOR}.async_register_callback", side_effect=register),
         patch(f"{MONITOR}.async_track_unavailable", side_effect=track),
         patch(f"{MONITOR}.async_last_service_info", side_effect=lambda *a, **kw: radio.last),
@@ -54,7 +66,9 @@ def radio():
 
 @pytest.fixture
 async def entry(hass: HomeAssistant, radio) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door")
+    entry = MockConfigEntry(
+        version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door"
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -156,8 +170,17 @@ async def test_door_sensor_appears_with_door_sense(hass: HomeAssistant, entry, r
 
 
 async def test_stale_clock(hass: HomeAssistant, entry, radio) -> None:
-    await _advertise(hass, radio, time_stale=1)
+    await _advertise(hass, radio, time_stale=1, sequence=5)
+    assert _state(hass, "sensor", "last_operated").state == STATE_UNKNOWN  # no way to know
+    await _advertise(hass, radio, time_stale=1, sequence=6)  # the first was an old one
     assert _state(hass, "sensor", "last_operated").state == STATE_UNKNOWN
+    entry.runtime_data._heard_since -= 181
+    before = dt_util.utcnow().replace(microsecond=0)
+    await _advertise(hass, radio, time_stale=1, sequence=7)  # it just moved: use our clock
+    noticed = _state(hass, "sensor", "last_operated").state
+    assert before <= dt_util.parse_datetime(noticed) <= dt_util.utcnow()
+    await _advertise(hass, radio, time_stale=1, sequence=7, battery=1)
+    assert _state(hass, "sensor", "last_operated").state == noticed
 
 
 async def test_other_level_lock_is_ignored(hass: HomeAssistant, entry, radio) -> None:
@@ -203,7 +226,9 @@ async def test_known_lock_at_startup(hass: HomeAssistant, radio) -> None:
     """A lock Home Assistant already heard is shown as soon as the entry loads."""
     data = state_broadcast(UUID(LOCK_UUID), bolt=0)
     seen = service_info(service_data={UUID_LEVEL_ADVERTISEMENT: data})
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door")
+    entry = MockConfigEntry(
+        version=2, domain=DOMAIN, unique_id=LOCK_UUID, data=ENTRY_DATA, title="Front Door"
+    )
     entry.add_to_hass(hass)
     with patch(
         "custom_components.level_ble.discovery.bluetooth.async_discovered_service_info", return_value=[seen]
@@ -237,3 +262,82 @@ async def test_diagnostics_show_the_broadcast(hass: HomeAssistant, entry, radio,
     assert (monitor["address"], monitor["available"], monitor["rssi"]) == (LOCK_ADDRESS, True, -64)
     assert monitor["broadcast"]["bolt_state"] == "EXTENDED"
     assert monitor["broadcast"]["firmware"] == "2.30"
+
+
+async def test_asks_for_active_scans(hass: HomeAssistant, entry, radio) -> None:
+    """The state is only in the scan response, which passive proxies don't hear."""
+    await _advertise(hass, radio)
+    address, mode, timing = radio.active
+    assert (address, mode) == (LOCK_ADDRESS, BluetoothScanningMode.ACTIVE)
+    assert timing == {"scan_interval": 120, "scan_duration": 10}
+    assert radio.scans == 1  # and one straight away
+
+    data = state_broadcast(UUID(LOCK_UUID))
+    info = service_info(service_data={UUID_LEVEL_ADVERTISEMENT: data})
+    for homekit, scans in (
+        (b"\x06\x31\x00\x01", 1),  # first one heard: nothing to compare with
+        (b"\x06\x31\x00\x01", 1),
+        (b"\x06\x31\x00\x02", 2),  # the counter went up
+        (b"\x10\x05\x00\x00", 2),  # not HomeKit
+    ):
+        info.manufacturer_data = {76: homekit}
+        radio.advertisement(info, BluetoothChange.ADVERTISEMENT)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert radio.scans == scans, homekit
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert radio.active is None
+
+
+async def test_scans_fit_home_assistants_real_bluetooth(hass: HomeAssistant) -> None:
+    """The same calls against the real Bluetooth manager, which checks the timing."""
+    monitor = LevelLockMonitor(hass, MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA))
+    monitor.address = LOCK_ADDRESS
+    monitor._async_schedule_scans()
+    monitor.async_request_scan()
+    await hass.async_block_till_done()
+    monitor._cancel_scans()
+
+
+async def test_command_never_shows_the_old_state_again(hass: HomeAssistant, entry, radio, fake_ble) -> None:
+    await _advertise(hass, radio, bolt=1, sequence=20, source=3)
+    seen = []
+    async_track_state_change_event(
+        hass,
+        _id(hass, "lock", "lock"),
+        callback(
+            lambda event: seen.append(
+                (event.data["new_state"].state, event.data["new_state"].attributes.get("changed_by"))
+            )
+        ),
+    )
+    lock = _simulated_lock(bolt_locked=True)
+    fake_ble.state["client"] = FakeBleakClient(FDBF_GATT, responder=lock.on_write)
+    scans = radio.scans
+    await _press(hass, "unlock")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [state for state, _ in seen] == ["unlocking", "unlocked"]
+    assert seen[-1][1] == "Bluetooth"
+    assert radio.scans == scans + 1
+
+
+async def test_broadcast_during_a_failed_command_still_counts(
+    hass: HomeAssistant, entry, radio, fake_ble
+) -> None:
+    await _advertise(hass, radio, bolt=1, sequence=20)
+    data = state_broadcast(UUID(LOCK_UUID), bolt=0, sequence=21, source=1)
+    info = service_info(service_data={UUID_LEVEL_ADVERTISEMENT: data})
+
+    async def fail(*args, **kwargs):
+        radio.advertisement(info, BluetoothChange.ADVERTISEMENT)  # turned by hand meanwhile
+        raise TimeoutError
+
+    with (
+        patch("custom_components.level_ble.lock.LevelBleClient.async_operate_bolt", side_effect=fail),
+        pytest.raises(HomeAssistantError, match="Could not lock"),
+    ):
+        await _press(hass, "lock")
+    radio.advertisement(info, BluetoothChange.ADVERTISEMENT)
+    await hass.async_block_till_done()
+    state = _state(hass, "lock", "lock")
+    assert (state.state, state.attributes["changed_by"]) == ("unlocked", "Manual")
