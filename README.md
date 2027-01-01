@@ -30,7 +30,8 @@ exactly like the Level app does.
   file that Home Assistant's own backups leave out
 - **Diagnostics** download with secrets redacted
 
-Verified on a real lock (Level product "Apollo", firmware 2.30).
+Verified on real locks: Level product "Apollo" (firmware 2.30) and Level Lock+
+with Home Key ("GeminiHK", firmware 2.31).
 
 ## Install
 
@@ -82,10 +83,16 @@ Each lock becomes one device with these entities:
 | Lock | Locked / unlocked / jammed, with Lock and Unlock. `changed_by` names the source of the last operation. |
 | Battery | On when the battery is low |
 | Battery level | Good, low or critical. Level locks don't report a percentage. |
-| Last operated | When the lock last moved, by the lock's own clock |
+| Last operated | When the lock last moved, by the lock's own clock. If the lock says its clock isn't set, when Home Assistant noticed. |
 | Last operated by | Manual, keypad, auto-lock, Bluetooth, HomeKit, Matter, NFC, … |
 | Signal strength | dBm of the lock's advertisement, refreshed every minute (diagnostic) |
 | Door | Open / closed, only on locks with door sense |
+
+The lock sends its state only to a Bluetooth proxy that scans actively. When the
+proxy is in Home Assistant's "auto" mode, this integration asks for a short
+active scan whenever the lock's HomeKit advertisement changes, after every
+command and every 2 minutes. A proxy set to passive can't do that, so set it to
+auto or active.
 
 "Bluetooth" covers both the Level app and Home Assistant: the lock can't tell
 them apart.

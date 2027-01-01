@@ -7,6 +7,7 @@ broadcast.py), so turning the thumb turn or using the keypad shows up too.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -84,10 +85,11 @@ class LevelBleLock(LevelEntity, LockEntity):
         broadcast = self.monitor.broadcast
         if broadcast is None or (broadcast.sequence_id, broadcast.bolt_state) == self._seen:
             return
+        if self._busy.locked():
+            return  # the command's own result decides; if it fails, this is looked at again
         self._seen = (broadcast.sequence_id, broadcast.bolt_state)
         self._attr_changed_by = CHANGED_BY.get(broadcast.operation_source)
-        if not self._busy.locked():
-            self._set_bolt_state(broadcast.bolt_state)
+        self._set_bolt_state(broadcast.bolt_state)
 
     @callback
     def _handle_monitor_update(self) -> None:
@@ -103,6 +105,16 @@ class LevelBleLock(LevelEntity, LockEntity):
 
     async def async_unlock(self, **kwargs: Any) -> None:
         await self._async_command(unlock=True)
+
+    async def _async_finish(self, client: LevelBleClient) -> None:
+        """End the session, then listen for what the lock says about it."""
+        try:
+            with contextlib.suppress(BleakError, TimeoutError):
+                await client.async_disconnect()
+        finally:
+            self._attr_is_unlocking = False
+            self._attr_is_locking = False
+            self.monitor.async_request_scan()
 
     async def _async_command(self, *, unlock: bool) -> None:
         action = "unlock" if unlock else "lock"
@@ -131,13 +143,15 @@ class LevelBleLock(LevelEntity, LockEntity):
             self.async_write_ha_state()
             try:
                 report = await client.async_operate_bolt(exchange, unlock, STEP_TIMEOUT)
-            except (BleakError, LevelBleError, KeyExchangeError, TimeoutError) as exc:
-                raise HomeAssistantError(f"Could not {action} {name}: {exc}") from exc
-            finally:
-                self._attr_is_unlocking = False
-                self._attr_is_locking = False
-                await client.async_disconnect()
+            except BaseException as exc:
+                await self._async_finish(client)
                 self.async_write_ha_state()
+                if isinstance(exc, (BleakError, LevelBleError, KeyExchangeError, TimeoutError)):
+                    raise HomeAssistantError(f"Could not {action} {name}: {exc}") from exc
+                raise
+            # Nothing is written to Home Assistant until the result is filled in
+            # below: writing here would show the old state again for an instant.
+            await self._async_finish(client)
 
             _LOGGER.debug("%s %s: %s", name, action, report)
             self._last_operation = {
@@ -156,4 +170,8 @@ class LevelBleLock(LevelEntity, LockEntity):
                 self.async_write_ha_state()
                 raise HomeAssistantError(f"{name} could not {action}: {operation_result}")
             self._set_bolt_state(str(report.get("bolt_state")), not unlock)
+            self._attr_changed_by = CHANGED_BY["BLE"]
+            if (broadcast := self.monitor.broadcast) is not None:
+                # Anything heard until now is older than this result.
+                self._seen = (broadcast.sequence_id, broadcast.bolt_state)
             self.async_write_ha_state()

@@ -47,7 +47,7 @@ SENSORS = (
         key="last_operated",
         translation_key="last_operated",
         device_class=SensorDeviceClass.TIMESTAMP,
-        value=_broadcast_value(lambda b: b.operated_at),
+        value=lambda monitor: monitor.operated_at,
     ),
     LevelSensorDescription(
         key="last_operated_by",
